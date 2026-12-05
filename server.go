@@ -27,6 +27,12 @@ type Server struct {
 	// DefaultMaxMessageSize.
 	MaxMessageSize int
 
+	// DumpMessages adds the hex dump of every message read from or written
+	// to a client to the log. Messages carry bind passwords, SASL credentials
+	// and entry attributes in clear: enable it for protocol debugging only.
+	// Set it before the server starts serving.
+	DumpMessages bool
+
 	wg     sync.WaitGroup // group of goroutines (1 by client)
 	chDone chan bool      // Channel Done, value => shutdown
 
