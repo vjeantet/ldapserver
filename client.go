@@ -93,9 +93,10 @@ func (c *client) callOnClose() {
 
 func (c *client) serve() {
 	defer c.close()
-	// A malformed packet must kill only its own connection, never
-	// the server: recover here (registered after close so the
-	// connection still tears down) and keep serving everyone else.
+	// Handler panics are recovered in ProcessRequestMessage. This one
+	// covers the rest of the connection goroutine (OnNewConnection,
+	// the read loop): registered after close, it runs first, so the
+	// connection still tears down.
 	defer func() {
 		if r := recover(); r != nil {
 			c.reportPanic(r)
@@ -201,24 +202,14 @@ func (c *client) serve() {
 		// TODO: go/non go routine choice should be done in the ProcessRequestMessage
 		// not in the client.serve func
 		c.wg.Add(1)
-		go func() {
-			// ProcessRequestMessage defers wg.Done, so recovering
-			// here cannot wedge close(): the request still ends,
-			// only its panicking connection goes down with it.
-			defer func() {
-				if r := recover(); r != nil {
-					c.reportPanic(r)
-					c.rwc.Close()
-				}
-			}()
-			c.ProcessRequestMessage(&message)
-		}()
+		go c.ProcessRequestMessage(&message)
 	}
 
 }
 
 // reportPanic routes a recovered per-connection panic to the OnPanic
-// hook, or to Logger when no hook is set.
+// hook, or to Logger when no hook is set. The hook is deliberately not
+// guarded: a panic raised from it propagates and stops the process.
 func (c *client) reportPanic(recovered any) {
 	stack := debug.Stack()
 	if c.srv != nil && c.srv.OnPanic != nil {
@@ -328,6 +319,17 @@ func WriteWithControls(w ResponseWriter, po ldap.ProtocolOp, controls ...ldap.Co
 
 func (c *client) ProcessRequestMessage(message *ldap.LDAPMessage) {
 	defer c.wg.Done()
+	// A panicking handler takes down its own connection only. Closing
+	// rwc fails the pending read in serve(), which then runs close().
+	// The request is answered by nothing: the handler may already have
+	// written its final response, and the connection state is unknown.
+	// This runs for the synchronous StartTLS path too.
+	defer func() {
+		if r := recover(); r != nil {
+			c.reportPanic(r)
+			c.rwc.Close()
+		}
+	}()
 
 	var m Message
 	m = Message{

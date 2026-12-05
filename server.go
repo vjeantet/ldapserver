@@ -16,10 +16,10 @@ type HandlerSource interface {
 type ClientCloseHandler func(conn net.Conn, data any)
 
 // PanicHandler is called when a per-connection goroutine recovers
-// from a panic (malformed client input or a panicking handler). The
-// offending connection is closed and the server keeps serving. Conn
-// is the client connection (use RemoteAddr for the peer address);
-// stack is the captured goroutine stack.
+// from a panic, typically a panicking Handler or OnNewConnection
+// hook. The offending connection is closed and the server keeps
+// serving. Conn is the client connection (use RemoteAddr for the peer
+// address); stack is the captured goroutine stack.
 type PanicHandler func(conn net.Conn, recovered any, stack []byte)
 
 // Server is an LDAP server.
@@ -59,10 +59,15 @@ type Server struct {
 	OnClientClose ClientCloseHandler
 
 	// OnPanic, if non-nil, is called when a per-connection goroutine
-	// recovers from a panic. Without it, a single malformed packet
-	// or a panicking handler crashes the whole server; with
-	// recovery, only the offending connection is dropped. When nil,
-	// the panic is reported through Logger instead.
+	// recovers from a panic. Recovery happens whether or not the hook
+	// is set: the offending connection is dropped without a response
+	// and the other connections keep being served. When nil, the
+	// panic and its stack are reported through Logger.
+	//
+	// The hook itself is not guarded. A panic raised from it stops the
+	// process, which is how to keep the fail-fast behaviour:
+	//
+	//	server.OnPanic = func(_ net.Conn, recovered any, _ []byte) { panic(recovered) }
 	OnPanic PanicHandler
 
 	// Handler handles ldap message received from client
