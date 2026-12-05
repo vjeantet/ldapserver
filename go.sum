@@ -30,6 +30,8 @@ github.com/stretchr/testify v1.8.1 h1:w7B6lhMri9wdJUVmEZPGGhZzrYTPvgJArz7wNPgYKs
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
 github.com/vjeantet/goldap v0.0.0-20260720153039-a51461838017 h1:mxK/9vZpUOR0cbPGIbWBVSXbtlU1WyiI1LCHDUVmRDw=
 github.com/vjeantet/goldap v0.0.0-20260720153039-a51461838017/go.mod h1:aj1IFnuSzoqIC0eLF+d92jyaS8j+zYMnxL6uj5cIlh0=
+github.com/vjeantet/goldap v0.0.0-20261205103822-aade2d6f67dc h1:INMROwx5CtlfBZDSJHeLUP0kErwD/j8ZGcpTl2QIy8A=
+github.com/vjeantet/goldap v0.0.0-20261205103822-aade2d6f67dc/go.mod h1:aj1IFnuSzoqIC0eLF+d92jyaS8j+zYMnxL6uj5cIlh0=
 golang.org/x/crypto v0.54.0 h1:YLIA59K4fiNzHzjnZt2tUJQjQtUWfWbeHBqKtk3eScw=
 golang.org/x/crypto v0.54.0/go.mod h1:KWL8ny2AZdGR2cWmzeHrp2azQPGogOv+HeQaVEXC2dk=
 golang.org/x/net v0.57.0 h1:K5+3DljvIuDG9/Jv9rvyMywYNFCQ9RSUY6OOTTkT+tE=
