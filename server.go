@@ -3,6 +3,7 @@ package ldapserver
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -25,6 +26,12 @@ type Server struct {
 	// announcing a larger message has its connection closed. Zero means
 	// DefaultMaxMessageSize.
 	MaxMessageSize int
+
+	// DumpMessages adds the hex dump of every message read from or written
+	// to a client to the log. Messages carry bind passwords, SASL credentials
+	// and entry attributes in clear: enable it for protocol debugging only.
+	// Set it before the server starts serving.
+	DumpMessages bool
 
 	wg     sync.WaitGroup // group of goroutines (1 by client)
 	chDone chan bool      // Channel Done, value => shutdown
@@ -133,6 +140,7 @@ func (s *Server) serve() error {
 	}
 
 	i := 0
+	var delay time.Duration
 
 	for {
 		rw, err := s.Listener.Accept()
@@ -146,9 +154,27 @@ func (s *Server) serve() error {
 			if opErr, ok := err.(*net.OpError); ok && opErr.Timeout() {
 				continue
 			}
-			Logger.Println(err)
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				Logger.Println(err)
+				return err
+			}
+			// Other errors, such as running out of file descriptors, are
+			// usually transient: back off and keep serving.
+			if delay == 0 {
+				delay = 5 * time.Millisecond
+			} else if delay *= 2; delay > time.Second {
+				delay = time.Second
+			}
+			Logger.Printf("accept: %s; retrying in %v", err, delay)
+			select {
+			case <-s.chDone:
+				Logger.Print("Stopping server")
+				return nil
+			case <-time.After(delay):
+			}
+			continue
 		}
+		delay = 0
 
 		if s.ReadTimeout != 0 {
 			rw.SetReadDeadline(time.Now().Add(s.ReadTimeout))

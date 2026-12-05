@@ -186,6 +186,14 @@ server.MaxMessageSize = 256 << 10
 
 The limit bounds memory per connection, not the time a client takes to send a message: set `ReadTimeout` as well when clients are untrusted.
 
+# Message dump in logs
+
+Messages are logged with their operation name and size only. To also log their bytes while debugging a protocol issue, opt in before starting the server. The dump contains bind passwords and entry attributes in clear:
+
+```go
+server.DumpMessages = true
+```
+
 # Per-connection client data
 
 Handlers can store and retrieve arbitrary data on the current connection using `SetData` and `GetData`. This is useful for tracking session state (e.g. the authenticated DN after a bind):
