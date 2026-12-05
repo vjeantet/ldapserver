@@ -3,6 +3,7 @@ package ldapserver
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -133,6 +134,7 @@ func (s *Server) serve() error {
 	}
 
 	i := 0
+	var delay time.Duration
 
 	for {
 		rw, err := s.Listener.Accept()
@@ -146,9 +148,27 @@ func (s *Server) serve() error {
 			if opErr, ok := err.(*net.OpError); ok && opErr.Timeout() {
 				continue
 			}
-			Logger.Println(err)
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				Logger.Println(err)
+				return err
+			}
+			// Other errors, such as running out of file descriptors, are
+			// usually transient: back off and keep serving.
+			if delay == 0 {
+				delay = 5 * time.Millisecond
+			} else if delay *= 2; delay > time.Second {
+				delay = time.Second
+			}
+			Logger.Printf("accept: %s; retrying in %v", err, delay)
+			select {
+			case <-s.chDone:
+				Logger.Print("Stopping server")
+				return nil
+			case <-time.After(delay):
+			}
+			continue
 		}
+		delay = 0
 
 		if s.ReadTimeout != 0 {
 			rw.SetReadDeadline(time.Now().Add(s.ReadTimeout))
