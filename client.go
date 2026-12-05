@@ -69,7 +69,7 @@ func (c *client) Addr() net.Addr {
 }
 
 func (c *client) ReadPacket() (*messagePacket, error) {
-	mP, err := readMessagePacket(c.br)
+	mP, err := readMessagePacket(c.br, c.srv.maxMessageSize())
 	c.rawData = make([]byte, len(mP.bytes))
 	copy(c.rawData, mP.bytes)
 	return mP, err

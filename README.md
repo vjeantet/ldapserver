@@ -176,6 +176,16 @@ server.ReadTimeout = 30 * time.Second
 server.WriteTimeout = 30 * time.Second
 ```
 
+# Message size limit
+
+The length of an incoming message is announced by the client before any bind. The server closes the connection of a client announcing more than `MaxMessageSize` bytes. It defaults to zero, which means `DefaultMaxMessageSize` (4 MiB):
+
+```Go
+server.MaxMessageSize = 256 << 10
+```
+
+The limit bounds memory per connection, not the time a client takes to send a message: set `ReadTimeout` as well when clients are untrusted.
+
 # Per-connection client data
 
 Handlers can store and retrieve arbitrary data on the current connection using `SetData` and `GetData`. This is useful for tracking session state (e.g. the authenticated DN after a bind):

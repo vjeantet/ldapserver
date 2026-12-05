@@ -17,10 +17,17 @@ type ClientCloseHandler func(conn net.Conn, data any)
 // Server is an LDAP server.
 type Server struct {
 	Listener     net.Listener
-	ReadTimeout  time.Duration  // optional read timeout
-	WriteTimeout time.Duration  // optional write timeout
-	wg           sync.WaitGroup // group of goroutines (1 by client)
-	chDone       chan bool      // Channel Done, value => shutdown
+	ReadTimeout  time.Duration // optional read timeout
+	WriteTimeout time.Duration // optional write timeout
+
+	// MaxMessageSize is the largest LDAP message, in bytes of content after
+	// the outer tag and length, that the server reads from a client. A client
+	// announcing a larger message has its connection closed. Zero means
+	// DefaultMaxMessageSize.
+	MaxMessageSize int
+
+	wg     sync.WaitGroup // group of goroutines (1 by client)
+	chDone chan bool      // Channel Done, value => shutdown
 
 	// TLSConfig optionally provides a TLS configuration for use by ServeTLS.
 	TLSConfig *tls.Config
@@ -42,6 +49,13 @@ type Server struct {
 	Handler          Handler
 	useHandlerSource bool
 	handlerSource    HandlerSource
+}
+
+func (s *Server) maxMessageSize() int {
+	if s == nil || s.MaxMessageSize <= 0 {
+		return DefaultMaxMessageSize
+	}
+	return s.MaxMessageSize
 }
 
 // NewServer return a LDAP Server
