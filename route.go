@@ -165,6 +165,8 @@ func (h *RouteMux) ServeLDAP(w ResponseWriter, r *Message) {
 		if requestToAbandon, ok := r.Client.GetMessageByID(int(v)); ok {
 			requestToAbandon.Abandon()
 		}
+		// An AbandonRequest has no response (RFC 4511 section 4.11)
+		return
 	case ldap.ExtendedRequest:
 		if v.RequestName() == NoticeOfCancel {
 			handleCancel(w, r)

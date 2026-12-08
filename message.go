@@ -16,10 +16,14 @@ func (m *Message) String() string {
 	return fmt.Sprintf("MessageId=%d, %s", m.MessageID(), m.ProtocolOpName())
 }
 
-// Abandon close the Done channel, to notify handler's user function to stop any
-// running process
+// Abandon signals the handler's user function, through the Done channel, to
+// stop any running process. It never blocks and is safe to call repeatedly or
+// concurrently: once a signal is pending, further calls are no-ops.
 func (m *Message) Abandon() {
-	m.Done <- true
+	select {
+	case m.Done <- true:
+	default:
+	}
 }
 
 func (m *Message) GetAbandonRequest() ldap.AbandonRequest {
