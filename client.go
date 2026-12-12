@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -92,6 +93,15 @@ func (c *client) callOnClose() {
 
 func (c *client) serve() {
 	defer c.close()
+	// Handler panics are recovered in ProcessRequestMessage. This one
+	// covers the rest of the connection goroutine (OnNewConnection,
+	// the read loop): registered after close, it runs first, so the
+	// connection still tears down.
+	defer func() {
+		if r := recover(); r != nil {
+			c.reportPanic(r)
+		}
+	}()
 
 	c.closing = make(chan bool)
 	c.shutdownDone = make(chan struct{})
@@ -197,6 +207,22 @@ func (c *client) serve() {
 
 }
 
+// reportPanic routes a recovered per-connection panic to the OnPanic
+// hook, or to Logger when no hook is set. The hook is deliberately not
+// guarded: a panic raised from it propagates and stops the process.
+func (c *client) reportPanic(recovered any) {
+	stack := debug.Stack()
+	if c.srv != nil && c.srv.OnPanic != nil {
+		c.srv.OnPanic(c.rwc, recovered, stack)
+		return
+	}
+	addr := "unknown"
+	if c.rwc != nil && c.rwc.RemoteAddr() != nil {
+		addr = c.rwc.RemoteAddr().String()
+	}
+	Logger.Printf("ldapserver: recovered panic from %s: %v\n%s", addr, recovered, stack)
+}
+
 // close closes client,
 // * stop reading from client
 // * signals to all currently running request processor to stop
@@ -293,6 +319,17 @@ func WriteWithControls(w ResponseWriter, po ldap.ProtocolOp, controls ...ldap.Co
 
 func (c *client) ProcessRequestMessage(message *ldap.LDAPMessage) {
 	defer c.wg.Done()
+	// A panicking handler takes down its own connection only. Closing
+	// rwc fails the pending read in serve(), which then runs close().
+	// The request is answered by nothing: the handler may already have
+	// written its final response, and the connection state is unknown.
+	// This runs for the synchronous StartTLS path too.
+	defer func() {
+		if r := recover(); r != nil {
+			c.reportPanic(r)
+			c.rwc.Close()
+		}
+	}()
 
 	var m Message
 	m = Message{

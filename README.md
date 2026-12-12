@@ -13,6 +13,7 @@ The package supports
 * Per-connection client data (`SetData` / `GetData`)
 * Per-connection handler instances (`NewServerWithHandlerSource`)
 * Connection lifecycle hooks (`OnNewConnection`, `OnClientClose`)
+* Per-connection panic recovery, reported through `OnPanic`
 * Read and write timeouts
 * Unbind request is implemented, but is handled internally to close the connection.
 * Graceful stopping
@@ -282,6 +283,27 @@ Notes:
 * The hook must not block: it runs on the shutdown path, and a blocking hook prevents `Stop()` from returning.
 * A panic inside the hook is recovered and logged, so it cannot break shutdown.
 
+## OnPanic
+
+A panic in a handler or in `OnNewConnection` no longer stops the process: it is recovered, the offending connection is closed and the other connections keep being served. `OnPanic` receives the connection, the recovered value and the stack:
+
+```Go
+server.OnPanic = func(conn net.Conn, recovered any, stack []byte) {
+    log.Printf("panic from %s: %v\n%s", conn.RemoteAddr(), recovered, stack)
+}
+```
+
+Notes:
+
+* Recovery is on whether or not the hook is set. Without a hook the panic and its stack go to `Logger`, so with `DiscardingLogger` and no hook a panic leaves no trace.
+* The client gets no response for the panicking request: the connection is dropped, and the other requests running on it are signalled through `Done`.
+* A handler that panics while holding a lock of yours leaves that lock held. Recovery keeps the server up, it does not repair application state.
+* The hook is not guarded: a panic raised from it stops the process. To keep the previous fail-fast behaviour, re-panic from the hook:
+
+```Go
+server.OnPanic = func(_ net.Conn, recovered any, _ []byte) { panic(recovered) }
+```
+
 # SASL binds
 
 Route matching can discriminate on the bind authentication choice with `AuthenticationChoice`, which accepts `"simple"` or `"sasl"`:
@@ -356,6 +378,9 @@ go test -v -run TestE2E # run only the E2E tests
 - `TestClientCloseHook_UnbindPassesDataAndRunsOnce` - `OnClientClose` receives the client data and fires once on unbind
 - `TestClientCloseHook_AbruptDisconnectPassesDataAndRunsOnce` - same guarantees when the client drops the connection
 - `TestClientCloseHook_PanicDoesNotBreakStop` - a panicking `OnClientClose` hook does not prevent `Stop()` from completing
+- `TestHandlerPanicDropsOnlyItsConnection`, `TestHandlerPanicWithoutHookKeepsServing` - a panicking handler is reported (hook or `Logger`) and only its connection is dropped
+- `TestStartTLSHandlerPanicDropsOnlyItsConnection`, `TestOnNewConnectionPanicDropsOnlyItsConnection` - same containment on the connection goroutine itself
+- `TestHandlerPanicAbandonsSiblingRequests` - requests still running on the panicking connection are signalled through `Done`
 
 ## End-to-end tests (`e2e_test.go`)
 
