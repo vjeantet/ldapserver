@@ -49,6 +49,13 @@ func main() {
 
 func handleBind(w ldap.ResponseWriter, m *ldap.Message) {
 	r := m.GetBindRequest()
+	// AuthenticationSimple is only valid for a simple bind: refuse SASL binds.
+	if r.AuthenticationChoice() != "simple" {
+		res := ldap.NewBindResponse(ldap.LDAPResultAuthMethodNotSupported)
+		res.SetDiagnosticMessage("only simple binds are supported")
+		w.Write(res)
+		return
+	}
 	dn := string(r.Name())
 	pass := string(r.AuthenticationSimple())
 

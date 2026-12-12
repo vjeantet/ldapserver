@@ -63,6 +63,14 @@ type myHandler struct {
 // handleBind return Success if username == "myLogin" , whatever the value of the password
 func (mh *myHandler) handleBind(w ldap.ResponseWriter, m *ldap.Message) {
 	r := m.GetBindRequest()
+	// AuthenticationSimple is only valid for a simple bind: refuse SASL binds.
+	if r.AuthenticationChoice() != "simple" {
+		mh.was_bound = false
+		res := ldap.NewBindResponse(ldap.LDAPResultAuthMethodNotSupported)
+		res.SetDiagnosticMessage("only simple binds are supported")
+		w.Write(res)
+		return
+	}
 	res := ldap.NewBindResponse(ldap.LDAPResultSuccess)
 	mh.username = fmt.Sprintf("%s", r.Name())
 

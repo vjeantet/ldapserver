@@ -97,6 +97,13 @@ func main() {
 // handleBind return Success if username == "myLogin" , whatever the value of the password
 func handleBind(w ldap.ResponseWriter, m *ldap.Message) {
 	r := m.GetBindRequest()
+	// AuthenticationSimple is only valid for a simple bind: refuse SASL binds.
+	if r.AuthenticationChoice() != "simple" {
+		res := ldap.NewBindResponse(ldap.LDAPResultAuthMethodNotSupported)
+		res.SetDiagnosticMessage("only simple binds are supported")
+		w.Write(res)
+		return
+	}
 	res := ldap.NewBindResponse(ldap.LDAPResultSuccess)
 
 	if string(r.Name()) == "myLogin" {
@@ -290,6 +297,8 @@ Route matching can discriminate on the bind authentication choice with `Authenti
 routes.Bind(handleSimpleBind).AuthenticationChoice("simple")
 routes.Bind(handleSaslBind).AuthenticationChoice("sasl")
 ```
+
+A Bind route without `AuthenticationChoice` receives both kinds of bind. `AuthenticationSimple()` is only valid for a simple bind and `AuthenticationSasl()` only for a SASL bind, so such a handler must check `r.AuthenticationChoice()` before calling either.
 
 Inside a handler, the requested SASL mechanism is available through the bind request:
 

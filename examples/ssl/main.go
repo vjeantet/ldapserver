@@ -82,6 +82,13 @@ func main() {
 // handleBind return Success if username == "myLogin" , whatever the value of the password
 func handleBind(w ldap.ResponseWriter, m *ldap.Message) {
 	r := m.GetBindRequest()
+	// AuthenticationSimple is only valid for a simple bind: refuse SASL binds.
+	if r.AuthenticationChoice() != "simple" {
+		res := ldap.NewBindResponse(ldap.LDAPResultAuthMethodNotSupported)
+		res.SetDiagnosticMessage("only simple binds are supported")
+		w.Write(res)
+		return
+	}
 	res := ldap.NewBindResponse(ldap.LDAPResultSuccess)
 
 	if string(r.Name()) == "myLogin" {
