@@ -5,7 +5,7 @@ go 1.25.7
 require (
 	github.com/go-asn1-ber/asn1-ber v1.5.8
 	github.com/go-ldap/ldap/v3 v3.4.14
-	github.com/vjeantet/goldap v0.0.0-20261223141609-cb347a800942
+	github.com/vjeantet/goldap v0.0.0-20261223152243-2d0b8bc97fbf
 )
 
 require (
