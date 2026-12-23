@@ -5,6 +5,7 @@ import (
 	"time"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
+	goldap "github.com/go-ldap/ldap/v3"
 )
 
 // A Bind handler that reads the password without checking the kind of bind
@@ -57,4 +58,25 @@ func TestE2E_FilterRouteWithManySiblings(t *testing.T) {
 	conn.Write(rawMessage(1, req))
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	expectResult(t, conn, 1, LDAPResultUnwillingToPerform)
+}
+
+// An extensible match filter usually leaves out dnAttributes. goldap failed
+// to decode it, so the search was dropped and the client waited in vain.
+func TestE2E_ExtensibleMatchFilter(t *testing.T) {
+	const filter = "(userAccountControl:1.2.840.113556.1.4.803:=2)"
+	raw := startTLSTestConn(t, func(routes *RouteMux) {
+		routes.Search(func(w ResponseWriter, m *Message) {
+			w.Write(NewSearchResultDoneResponse(LDAPResultSuccess))
+		}).Filter(filter)
+	})
+	conn := goldap.NewConn(raw, false)
+	conn.Start()
+	defer conn.Close()
+	conn.SetTimeout(2 * time.Second)
+
+	_, err := conn.Search(goldap.NewSearchRequest("dc=x", goldap.ScopeWholeSubtree,
+		goldap.NeverDerefAliases, 0, 0, false, filter, nil, nil))
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
 }
