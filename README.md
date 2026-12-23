@@ -22,6 +22,9 @@ The package supports
 * Logger customisation (log interface)
 
 # Default behaviors
+## StartTLS with outstanding requests
+A StartTLS request received while the client still expects the response of an earlier request is refused with `OperationsError` (1), as RFC 4511 section 4.14.1 requires; the StartTLS handler is not called. A request stops counting once its final response is sent, once the client abandons it, or once its handler returns.
+
 ## Abandon request
 If you don't set a route to handle AbandonRequest, the package will handle it for you. (signal sent to message.Done chan)
 

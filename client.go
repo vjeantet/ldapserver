@@ -10,18 +10,26 @@ import (
 	ldap "github.com/vjeantet/goldap/message"
 )
 
+// response is a message for the writer goroutine. request is the request it
+// answers, or nil for an unsolicited notification.
+type response struct {
+	message *ldap.LDAPMessage
+	request *Message
+}
+
 type client struct {
 	Numero        int
 	srv           *Server
 	rwc           net.Conn
 	br            *bufio.Reader
 	bw            *bufio.Writer
-	chanOut       chan *ldap.LDAPMessage
+	chanOut       chan response
 	wg            sync.WaitGroup
 	closing       chan bool
 	shutdownDone  chan struct{}
 	requestList   map[int]*Message
-	mutex         sync.Mutex
+	pending       int        // requests whose client still expects a response
+	mutex         sync.Mutex // guards requestList, pending and Message.pending
 	writeDone     chan bool
 	rawData       []byte
 	data          any
@@ -61,11 +69,11 @@ func (c *client) SetData(data any) {
 // called from the handler of the StartTLS request, which the server runs on
 // the goroutine that reads from the connection.
 //
-// A client must not have other operations outstanding when it requests
-// StartTLS, but nothing prevents it. SetConn therefore waits for a response
-// that is being written, which without a WriteTimeout can take as long as the
-// client takes to read it. Responses written after it returns go to the new
-// connection.
+// The server refuses a StartTLS request while the client expects responses to
+// other requests, but the last of them may still be on its way out. SetConn
+// waits for a response that is being written, which without a WriteTimeout can
+// take as long as the client takes to read it. Responses written after it
+// returns go to the new connection.
 func (c *client) SetConn(conn net.Conn) {
 	c.connMutex.Lock()
 	defer c.connMutex.Unlock()
@@ -118,7 +126,7 @@ func (c *client) serve() {
 	// Create the ldap response queue to be writted to client (buffered to 20)
 	// buffered to 20 means that If client is slow to handler responses, Server
 	// Handlers will stop to send more respones
-	c.chanOut = make(chan *ldap.LDAPMessage)
+	c.chanOut = make(chan response)
 	c.writeDone = make(chan bool)
 	// for each message in c.chanOut send it to client
 	go func() {
@@ -140,7 +148,7 @@ func (c *client) serve() {
 
 				m := ldap.NewLDAPMessageWithProtocolOp(r)
 
-				c.chanOut <- m
+				c.chanOut <- response{message: m}
 				c.GetConn().SetReadDeadline(time.Now().Add(time.Millisecond))
 				return
 			case <-c.closing:
@@ -202,16 +210,29 @@ func (c *client) serve() {
 		// @see RFC https://tools.ietf.org/html/rfc4511#section-4.14.1
 		if req, ok := message.ProtocolOp().(ldap.ExtendedRequest); ok {
 			if req.RequestName() == NoticeOfStartTLS {
+				if c.hasPendingRequests() {
+					c.refuseStartTLS(&message)
+					continue
+				}
 				c.wg.Add(1)
-				c.ProcessRequestMessage(&message)
+				c.ProcessRequestMessage(c.newRequest(&message))
 				continue
+			}
+		}
+
+		// The client expects no response to a request it abandons.
+		if req, ok := message.ProtocolOp().(ldap.AbandonRequest); ok {
+			if target, ok := c.GetMessageByID(int(req)); ok {
+				c.endPending(target)
 			}
 		}
 
 		// TODO: go/non go routine choice should be done in the ProcessRequestMessage
 		// not in the client.serve func
+		// Register the request before its goroutine starts, so that a StartTLS
+		// or Abandon request read next finds it.
 		c.wg.Add(1)
-		go c.ProcessRequestMessage(&message)
+		go c.ProcessRequestMessage(c.newRequest(&message))
 	}
 
 }
@@ -261,13 +282,19 @@ func (c *client) dump(b []byte) string {
 	return fmt.Sprintf(" - hex=%x", b)
 }
 
-func (c *client) writeMessage(m *ldap.LDAPMessage) {
+func (c *client) writeMessage(r response) {
+	m := r.message
 	data, _ := m.Write()
 	Logger.Printf(">>> %d - %s - %d bytes%s", c.Numero, m.ProtocolOpName(), len(data.Bytes()), c.dump(data.Bytes()))
 	// Hold the connection until the message is flushed, so that SetConn
 	// cannot replace it in the middle of a message.
 	c.connMutex.RLock()
 	defer c.connMutex.RUnlock()
+	// Before the bytes leave: once the client has the final response, it may
+	// request StartTLS even if the handler has not returned yet.
+	if r.request != nil && isFinalResponse(m.ProtocolOp()) {
+		c.endPending(r.request)
+	}
 	c.bw.Write(data.Bytes())
 	c.bw.Flush()
 }
@@ -280,21 +307,22 @@ type ResponseWriter interface {
 }
 
 type responseWriterImpl struct {
-	chanOut   chan *ldap.LDAPMessage
+	chanOut   chan response
 	messageID int
+	request   *Message
 }
 
 func (w responseWriterImpl) Write(po ldap.ProtocolOp) {
 	m := ldap.NewLDAPMessageWithProtocolOp(po)
 	m.SetMessageID(w.messageID)
-	w.chanOut <- m
+	w.chanOut <- response{message: m, request: w.request}
 }
 
 func (w responseWriterImpl) writeWithControls(po ldap.ProtocolOp, controls ldap.Controls) {
 	m := ldap.NewLDAPMessageWithProtocolOp(po)
 	m.SetMessageID(w.messageID)
 	m.SetControls(controls.Pointer())
-	w.chanOut <- m
+	w.chanOut <- response{message: m, request: w.request}
 }
 
 // controlsWriter is an optional interface for ResponseWriter implementations
@@ -314,27 +342,41 @@ func WriteWithControls(w ResponseWriter, po ldap.ProtocolOp, controls ...ldap.Co
 	w.Write(po)
 }
 
-func (c *client) ProcessRequestMessage(message *ldap.LDAPMessage) {
-	defer c.wg.Done()
-
-	var m Message
-	m = Message{
+// newRequest wraps a message read from the client and registers it.
+func (c *client) newRequest(message *ldap.LDAPMessage) *Message {
+	m := &Message{
 		LDAPMessage: message,
 		Done:        make(chan bool, 2),
 		Client:      c,
 	}
+	c.registerRequest(m)
 
-	c.registerRequest(&m)
-	defer c.unregisterRequest(&m)
+	// An AbandonRequest has no response.
+	if _, ok := message.ProtocolOp().(ldap.AbandonRequest); !ok {
+		c.mutex.Lock()
+		m.pending = true
+		c.pending++
+		c.mutex.Unlock()
+	}
+	return m
+}
 
-	var w responseWriterImpl
-	w.chanOut = c.chanOut
-	w.messageID = m.MessageID().Int()
+// ProcessRequestMessage runs the handler of a request made by newRequest.
+func (c *client) ProcessRequestMessage(m *Message) {
+	defer c.wg.Done()
+	defer c.unregisterRequest(m)
+	defer c.endPending(m)
+
+	w := responseWriterImpl{
+		chanOut:   c.chanOut,
+		messageID: m.MessageID().Int(),
+		request:   m,
+	}
 
 	if c.handler != nil {
-		c.handler.ServeLDAP(w, &m)
+		c.handler.ServeLDAP(w, m)
 	} else {
-		c.srv.Handler.ServeLDAP(w, &m)
+		c.srv.Handler.ServeLDAP(w, m)
 	}
 }
 
@@ -348,4 +390,41 @@ func (c *client) unregisterRequest(m *Message) {
 	c.mutex.Lock()
 	delete(c.requestList, m.MessageID().Int())
 	c.mutex.Unlock()
+}
+
+// endPending records that the client expects no further response to m. Only
+// the first call for a request counts.
+func (c *client) endPending(m *Message) {
+	c.mutex.Lock()
+	if m.pending {
+		m.pending = false
+		c.pending--
+	}
+	c.mutex.Unlock()
+}
+
+func (c *client) hasPendingRequests() bool {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.pending > 0
+}
+
+// refuseStartTLS answers a StartTLS request sent while other requests are
+// outstanding, which RFC 4511 section 4.14.1 forbids.
+func (c *client) refuseStartTLS(message *ldap.LDAPMessage) {
+	res := NewExtendedResponse(LDAPResultOperationsError)
+	res.SetResponseName(NoticeOfStartTLS)
+	res.SetDiagnosticMessage("StartTLS requested while other operations are outstanding")
+	m := ldap.NewLDAPMessageWithProtocolOp(res)
+	m.SetMessageID(message.MessageID().Int())
+	c.chanOut <- response{message: m}
+}
+
+// isFinalResponse reports whether op completes the request it answers.
+func isFinalResponse(op ldap.ProtocolOp) bool {
+	switch op.(type) {
+	case ldap.SearchResultEntry, ldap.SearchResultReference, ldap.IntermediateResponse:
+		return false
+	}
+	return true
 }

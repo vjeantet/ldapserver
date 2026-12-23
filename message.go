@@ -10,6 +10,8 @@ type Message struct {
 	*ldap.LDAPMessage
 	Client *client
 	Done   chan bool
+
+	pending bool // the client still expects a response; guarded by Client.mutex
 }
 
 func (m *Message) String() string {
