@@ -87,14 +87,11 @@ func TestE2E_StartTLSRefusedWhileRequestOutstanding(t *testing.T) {
 		})
 	})
 
-	// IDs stay below 128: goldap encodes larger ones without the leading
-	// zero byte that keeps them positive.
-	//
-	// The deferred close runs before the cleanups of startTLSTestConn, so that a failed test
+	// Runs before the cleanups of startTLSTestConn, so that a failed test
 	// does not leave Stop waiting for the handler.
 	defer close(release)
 
-	for id := 1; id < 120; id += 3 {
+	for id := 1; id < 400; id += 3 {
 		conn.Write(append(rawDelete(id), rawStartTLS(id+1)...))
 		expectResult(t, conn, int64(id+1), LDAPResultOperationsError)
 		release <- struct{}{}
