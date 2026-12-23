@@ -27,9 +27,16 @@ type client struct {
 	data          any
 	handler       Handler
 	hasOwnHandler bool
+	// connMutex guards rwc, br and bw. SetConn replaces them while the writer
+	// goroutine uses bw and other goroutines read rwc through GetConn. The
+	// goroutine that reads from the connection is the one that runs SetConn,
+	// so it may use them without the lock.
+	connMutex sync.RWMutex
 }
 
 func (c *client) GetConn() net.Conn {
+	c.connMutex.RLock()
+	defer c.connMutex.RUnlock()
 	return c.rwc
 }
 
@@ -49,7 +56,19 @@ func (c *client) SetData(data any) {
 	c.data = data
 }
 
+// SetConn replaces the connection of the client, typically by a TLS
+// connection once the handshake of a StartTLS request is done. It must be
+// called from the handler of the StartTLS request, which the server runs on
+// the goroutine that reads from the connection.
+//
+// A client must not have other operations outstanding when it requests
+// StartTLS, but nothing prevents it. SetConn therefore waits for a response
+// that is being written, which without a WriteTimeout can take as long as the
+// client takes to read it. Responses written after it returns go to the new
+// connection.
 func (c *client) SetConn(conn net.Conn) {
+	c.connMutex.Lock()
+	defer c.connMutex.Unlock()
 	c.rwc = conn
 	c.br = bufio.NewReader(c.rwc)
 	c.bw = bufio.NewWriter(c.rwc)
@@ -66,7 +85,7 @@ func (c *client) GetMessageByID(messageID int) (*Message, bool) {
 }
 
 func (c *client) Addr() net.Addr {
-	return c.rwc.RemoteAddr()
+	return c.GetConn().RemoteAddr()
 }
 
 func (c *client) ReadPacket() (*messagePacket, error) {
@@ -122,7 +141,7 @@ func (c *client) serve() {
 				m := ldap.NewLDAPMessageWithProtocolOp(r)
 
 				c.chanOut <- m
-				c.rwc.SetReadDeadline(time.Now().Add(time.Millisecond))
+				c.GetConn().SetReadDeadline(time.Now().Add(time.Millisecond))
 				return
 			case <-c.closing:
 				return
@@ -245,6 +264,10 @@ func (c *client) dump(b []byte) string {
 func (c *client) writeMessage(m *ldap.LDAPMessage) {
 	data, _ := m.Write()
 	Logger.Printf(">>> %d - %s - %d bytes%s", c.Numero, m.ProtocolOpName(), len(data.Bytes()), c.dump(data.Bytes()))
+	// Hold the connection until the message is flushed, so that SetConn
+	// cannot replace it in the middle of a message.
+	c.connMutex.RLock()
+	defer c.connMutex.RUnlock()
 	c.bw.Write(data.Bytes())
 	c.bw.Flush()
 }
